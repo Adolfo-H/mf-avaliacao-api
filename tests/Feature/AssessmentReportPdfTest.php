@@ -33,6 +33,24 @@ final class AssessmentReportPdfTest extends TestCase
             'updated_by' => $evaluator->id,
         ]);
 
+        $assessment->anamnesis()->create([
+            'payload' => ['objectives' => ['muscle_strengthening'], 'resting_heart_rate' => 70, 'clinical_notes' => 'NAO_EXPORTAR'],
+            'updated_by' => $evaluator->id,
+        ]);
+        $assessment->vo2Max()->create([
+            'payload' => ['protocol' => 'cooper_12_min', 'test' => ['distance_m' => 2000, 'time_seconds' => 720]],
+            'results' => ['calculation_status' => 'pending_professional_validation'],
+            'updated_by' => $evaluator->id,
+        ]);
+        $assessment->neuromotorTests()->create([
+            'payload' => ['flexibility' => ['protocol' => 'wells_dillon', 'result' => 20, 'unit' => 'cm']],
+            'results' => [], 'updated_by' => $evaluator->id,
+        ]);
+        $assessment->posturalAssessment()->create([
+            'payload' => ['anterior' => ['hip_asymmetry' => 'left_elevated']],
+            'updated_by' => $evaluator->id,
+        ]);
+
         Sanctum::actingAs($admin);
         $response = $this->get($this->url($student, $assessment))->assertOk();
         $response->assertHeader('Content-Type', 'application/pdf');
@@ -48,6 +66,8 @@ final class AssessmentReportPdfTest extends TestCase
         $this->assertSame($assessment->id, $log->assessment_id);
         $this->assertSame($student->id, $log->student_id);
         $this->assertFalse($log->metadata['photos_included']);
+        $this->assertSame('2.0', $log->metadata['report_version']);
+        $this->assertStringNotContainsString('NAO_EXPORTAR', (string) $log->getRawOriginal('metadata'));
         $this->assertStringNotContainsString('83.7', (string) $log->getRawOriginal('metadata'));
     }
 
