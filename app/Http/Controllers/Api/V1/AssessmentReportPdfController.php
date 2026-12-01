@@ -3,10 +3,12 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Enums\AssessmentSectionType;
+use App\Enums\AssessmentSectionStatus;
 use App\Http\Controllers\Controller;
 use App\Models\Assessment;
 use App\Models\Student;
 use App\Support\AssessmentReportDetails;
+use App\Support\AssessmentReportPhotos;
 use App\Support\AuditLogger;
 use Dompdf\Dompdf;
 use Dompdf\Options;
@@ -14,9 +16,9 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 
 /**
- * Relatório de acompanhamento v2: registros selecionados, medidas e evolução.
- * Sem classificações experimentais, fotografias, respostas clínicas livres ou
- * armazenamento do PDF no servidor. Mantém as autorizações da versão 1.
+ * Relatório v3: modelo do aluno ou completo; fotos de evolução por opção explícita
+ * e consentimento vigente. Sem classificações experimentais, notas clínicas livres
+ * ou armazenamento público do PDF. Mantém as autorizações anteriores.
  */
 final class AssessmentReportPdfController extends Controller
 {
@@ -37,6 +39,12 @@ final class AssessmentReportPdfController extends Controller
             abort(422, 'Somente avaliações concluídas geram relatórios.');
         }
 
+        $optionsInput = $request->validate([
+            'profile' => ['sometimes', 'string', 'in:student,complete'],
+            'include_photos' => ['sometimes', 'boolean'],
+        ]);
+        $profile = $optionsInput['profile'] ?? 'student';
+        $includePhotos = $request->boolean('include_photos');
         $assessment->load([
             'evaluator:id,name', 'evaluator.evaluatorProfile:id,user_id,professional_registration',
             'anamnesis', 'bodyComposition', 'anthropometry', 'vo2Max',
@@ -65,7 +73,9 @@ final class AssessmentReportPdfController extends Controller
         $sections = [];
         foreach (AssessmentSectionType::cases() as $type) {
             $item = $assessment->sections->first(fn ($section): bool => $section->section === $type);
-            $sections[] = ['label' => $type->label(), 'status' => $item?->status?->label() ?? 'Não informada'];
+            $skipped = $item?->status === AssessmentSectionStatus::NotStarted
+                && in_array($type, [AssessmentSectionType::Vo2Max, AssessmentSectionType::NeuromotorTests], true);
+            $sections[] = ['label' => $type->label(), 'status' => $skipped ? 'Não realizado' : ($item?->status?->label() ?? 'Não informada')];
         }
 
         // Nunca incluir avaliações posteriores à selecionada, inclusive no mesmo dia.
@@ -94,6 +104,7 @@ final class AssessmentReportPdfController extends Controller
         ])->all();
 
         $comparisonRows = [];
+        $previous = null;
         if ($history->count() >= 2 && $history->last()->id === $assessment->id) {
             $previous = $history->get($history->count() - 2);
             $previousComposition = $previous->bodyComposition?->payload ?? [];
@@ -112,7 +123,25 @@ final class AssessmentReportPdfController extends Controller
             }
         }
 
+        $photos = $includePhotos
+            ? (new AssessmentReportPhotos())->build($assessment, $previous, $user)
+            : AssessmentReportPhotos::omitted();
+        $vo2Payload = $assessment->vo2Max?->payload ?? [];
+        $neuroPayload = $assessment->neuromotorTests?->payload ?? [];
+        // Não mostra testes apenas configurados/abertos sem resultado registrado.
+        $hasAerobic = $this->hasNumeric($vo2Payload, ['test.distance_m', 'test.time_seconds', 'test.heart_rate_bpm']);
+        $hasNeuromotor = $this->hasNumeric($neuroPayload, [
+            'flexibility.result', 'resistance.abdominal_flexion.repetitions',
+            'resistance.abdominal_flexion.result', 'resistance.abdominal_flexion.time_seconds',
+            'resistance.push_ups.repetitions', 'resistance.push_ups.result', 'resistance.push_ups.time_seconds',
+        ]);
+
         $html = view('reports.assessment', [
+            'profile' => $profile,
+            'photos' => $photos,
+            'hasAerobic' => $hasAerobic,
+            'hasNeuromotor' => $hasNeuromotor,
+            'previousDate' => $previous?->evaluation_date?->format('d/m/Y'),
             'student' => $student,
             'assessment' => $assessment,
             'generatedAt' => now('America/Sao_Paulo')->format('d/m/Y H:i'),
@@ -146,7 +175,7 @@ final class AssessmentReportPdfController extends Controller
             subject: $assessment,
             assessmentId: $assessment->id,
             studentId: $student->id,
-            metadata: ['report_version' => '2.0', 'photos_included' => false]
+            metadata: ['report_version' => '3.0', 'profile' => $profile, 'photos_included' => $photos['count'] > 0, 'photo_count' => $photos['count']]
         );
         return response($binary, 200, [
             'Content-Type' => 'application/pdf',
@@ -155,6 +184,15 @@ final class AssessmentReportPdfController extends Controller
             'Pragma' => 'no-cache',
             'X-Content-Type-Options' => 'nosniff',
         ]);
+    }
+
+    private function hasNumeric(array $payload, array $paths): bool
+    {
+        foreach ($paths as $path) {
+            $value = data_get($payload, $path);
+            if (is_numeric($value) && is_finite((float) $value)) return true;
+        }
+        return false;
     }
 
     private function number(mixed $value, int $digits = 2): string
