@@ -66,7 +66,9 @@ final class AssessmentReportPdfTest extends TestCase
         $this->assertSame($assessment->id, $log->assessment_id);
         $this->assertSame($student->id, $log->student_id);
         $this->assertFalse($log->metadata['photos_included']);
-        $this->assertSame('2.0', $log->metadata['report_version']);
+        $this->assertSame('3.0', $log->metadata['report_version']);
+        $this->assertSame('student', $log->metadata['profile']);
+        $this->assertSame(0, $log->metadata['photo_count']);
         $this->assertStringNotContainsString('NAO_EXPORTAR', (string) $log->getRawOriginal('metadata'));
         $this->assertStringNotContainsString('83.7', (string) $log->getRawOriginal('metadata'));
     }

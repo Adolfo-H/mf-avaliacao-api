@@ -128,6 +128,43 @@ class AssessmentCompletionIntegrityTest extends TestCase
         );
     }
 
+    public function test_optional_tests_can_be_explicitly_omitted_without_fabricating_completion(): void
+    {
+        $user = $this->createEvaluator();
+        Sanctum::actingAs($user);
+        $assessment = $this->createAssessment($user);
+        $optional = ['vo2_max', 'neuromotor_tests'];
+        foreach ($assessment->sections()->get() as $section) {
+            if (!in_array($section->section->value, $optional, true)) {
+                $section->changeStatus(AssessmentSectionStatus::Completed, $user->id);
+            }
+        }
+        $url = "/api/v1/assessments/{$assessment->uuid}/complete";
+        $this->postJson($url)->assertUnprocessable();
+        $this->postJson($url, ['skip_sections' => ['body_composition']])->assertUnprocessable();
+        $response = $this->postJson($url, ['skip_sections' => $optional])->assertOk()
+            ->assertJsonPath('data.status', 'completed')
+            ->assertJsonPath('data.progress.completed', 5)
+            ->assertJsonPath('data.progress.total', 5)
+            ->assertJsonPath('data.progress.not_performed', 2)
+            ->assertJsonPath('data.progress.percentage', 100);
+        $this->assertSame('Não realizado', collect($response->json('data.sections'))->firstWhere('key', 'vo2_max')['status_label']);
+        $this->assertDatabaseHas('assessment_sections', ['assessment_id' => $assessment->id, 'section' => 'vo2_max', 'status' => 'not_started']);
+        $this->assertFalse($assessment->vo2Max()->exists());
+        $this->assertFalse($assessment->neuromotorTests()->exists());
+    }
+
+    public function test_started_optional_test_cannot_be_silently_omitted(): void
+    {
+        $user = $this->createEvaluator();
+        Sanctum::actingAs($user);
+        $assessment = $this->createAssessment($user);
+        $assessment->sections()->where('section', 'vo2_max')->firstOrFail()
+            ->changeStatus(AssessmentSectionStatus::InProgress, $user->id);
+        $this->postJson("/api/v1/assessments/{$assessment->uuid}/complete", ['skip_sections' => ['vo2_max']])->assertUnprocessable();
+        $this->assertTrue($assessment->fresh()->isDraft());
+    }
+
     private function createEvaluator(): User
     {
         return User::factory()->create([

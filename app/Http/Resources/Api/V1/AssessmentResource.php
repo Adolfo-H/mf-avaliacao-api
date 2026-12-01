@@ -40,8 +40,13 @@ class AssessmentResource extends JsonResource
                 }
             )->count();
 
-        $totalSections =
-            $sections->count();
+        // Em avaliações fechadas, estes testes podem ter sido omitidos explicitamente.
+        $notPerformed = $sections->filter(fn (AssessmentSection $section): bool =>
+            $this->isCompleted()
+            && $section->status === AssessmentSectionStatus::NotStarted
+            && in_array($section->section, [AssessmentSectionType::Vo2Max, AssessmentSectionType::NeuromotorTests], true)
+        )->count();
+        $totalSections = $sections->count() - $notPerformed;
 
         $progressPercentage =
             $totalSections > 0
@@ -148,9 +153,11 @@ class AssessmentResource extends JsonResource
                                 ? $sectionStatus->value
                                 : (string) $sectionStatus,
 
-                        'status_label' => $sectionStatus instanceof AssessmentSectionStatus
-                                ? $sectionStatus->label()
-                                : null,
+                        'status_label' => $this->isCompleted()
+                            && $sectionStatus === AssessmentSectionStatus::NotStarted
+                            && in_array($type, [AssessmentSectionType::Vo2Max, AssessmentSectionType::NeuromotorTests], true)
+                            ? 'Não realizado'
+                            : ($sectionStatus instanceof AssessmentSectionStatus ? $sectionStatus->label() : null),
 
                         'started_at' => $section
                             ->started_at
@@ -168,6 +175,8 @@ class AssessmentResource extends JsonResource
             'completed' => $completedSections,
 
             'total' => $totalSections,
+
+            'not_performed' => $notPerformed,
 
             'percentage' => $progressPercentage,
             ],

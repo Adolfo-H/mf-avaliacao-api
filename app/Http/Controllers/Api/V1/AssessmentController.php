@@ -562,9 +562,14 @@ class AssessmentController extends Controller
             );
         }
 
-        $assessment->load(
-            'sections'
-        );
+        // O profissional precisa indicar explicitamente quais testes não realizou.
+        // A estrutura das sete seções continua íntegra; nunca marcar teste inexistente como concluído.
+        $input = $request->validate([
+            'skip_sections' => ['sometimes', 'array', 'max:2'],
+            'skip_sections.*' => ['required', 'string', 'distinct', 'in:vo2_max,neuromotor_tests'],
+        ]);
+        $requestedSkips = $input['skip_sections'] ?? [];
+        $assessment->load('sections');
 
 
         $expectedSections =
@@ -632,6 +637,17 @@ class AssessmentController extends Controller
             );
         }
 
+        $skipped = [];
+        foreach ($requestedSkips as $key) {
+            $section = $assessment->sections->first(fn ($item) => $item->section->value === $key);
+            // Não descartar medições já existentes, nem permitir pular uma seção em preenchimento.
+            $hasData = $key === AssessmentSectionType::Vo2Max->value
+                ? $assessment->vo2Max()->exists() : $assessment->neuromotorTests()->exists();
+            if ($section?->status !== AssessmentSectionStatus::NotStarted || $hasData) {
+                return response()->json(['message' => 'Só é possível marcar como não realizado um teste que não foi iniciado e não possui registros.'], 422);
+            }
+            $skipped[] = $key;
+        }
         $incompleteSections =
             $assessment
                 ->sections
@@ -639,6 +655,7 @@ class AssessmentController extends Controller
                     fn ($section): bool =>
                         $section->status !==
                         AssessmentSectionStatus::Completed
+                        && ! in_array($section->section->value, $skipped, true)
                 )
                 ->map(
                     fn ($section): array => [
@@ -711,6 +728,7 @@ class AssessmentController extends Controller
                 $assessment
                     ->student_id,
             metadata: [
+                'not_performed_sections' => $skipped,
                 'completed_at' =>
                     $assessment
                         ->completed_at
